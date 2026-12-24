@@ -1,0 +1,90 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>PayNila</title>
+<style>
+:root{color-scheme:light}*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:#f2f5f9;color:#12223a}
+[hidden]{display:none!important}
+header{background:#06373d;color:#fff;padding:1rem 1.5rem;display:flex;justify-content:space-between;align-items:center}
+header b{font-size:1.4rem}header span{background:#ffd666;color:#3d2c00;border-radius:20px;padding:.2rem .8rem;font-size:.85rem}
+.layout{display:flex;flex-wrap:wrap}
+nav{flex:1 0 180px;background:#fff;padding:1rem}
+nav a{display:block;padding:.6rem .8rem;color:#12223a;text-decoration:none;border-radius:6px}
+nav a:hover{background:#dff3f1}
+main{flex:999 1 320px;min-width:0;padding:1.5rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem}
+.card,#pay,.wrap,#new{background:#fff;border:1px solid #dde4ee;border-radius:10px;padding:1rem}
+.card b{display:block;font-size:1.6rem;margin-top:.3rem}
+input,select,button{font:inherit;padding:.55rem .8rem;margin:.25rem;border:1px solid #bcc8d8;border-radius:6px}
+button{background:#0a7c78;border-color:#0a7c78;color:#fff;cursor:pointer}button:disabled{opacity:.4}
+#pay{max-width:400px;margin:2rem auto;text-align:center}#pay select,#pay button{width:100%;margin:.3rem 0}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.7rem;border-bottom:1px solid #e6ebf2}
+.PAID,.FAILED,.CREATED,.REFUNDED{font-weight:600}.PAID{color:#0b7a3b}.FAILED{color:#b3261e}.CREATED{color:#8a5a00}.REFUNDED{color:#4b4fa6}
+</style></head><body>
+<header><b>PayNila</b><span>Test mode: no real money</span></header>
+<section id="pay" hidden><h2 id="title"></h2>
+<select id="method"><option>UPI</option><option>CARD</option><option>NETBANKING</option></select>
+<button onclick="pay('ok')">Simulate success</button>
+<button onclick="pay('fail')">Simulate failure</button></section>
+<div id="dash" class="layout">
+<nav><a href="#home">Home</a><a href="#new">Payment links</a><a href="#tx">Transactions</a></nav>
+<main><h2 id="home">Overview</h2><div class="cards">
+<div class="card">Collected<b id="total"></b></div><div class="card">Successful<b id="nPaid"></b></div>
+<div class="card">Failed<b id="nFail"></b></div><div class="card">Success rate<b id="rate"></b></div></div>
+<h2>New payment link</h2><div id="new">
+<input id="amount" type="number" min="1" step="0.01" placeholder="Amount ₹">
+<input id="note" maxlength="80" placeholder="For what?">
+<button onclick="create()">Create link</button>
+</div>
+<h2 id="tx">Transactions</h2>
+<input id="q" placeholder="Search note or ID" oninput="load()">
+<select id="st" onchange="load()"><option value="">All status</option><option>CREATED</option><option>PAID</option><option>FAILED</option><option>REFUNDED</option></select>
+<button onclick="csv()">Download CSV</button>
+<div class="wrap"><table><thead><tr><th>Date<th>ID<th>Note<th>Amount<th>Method<th>Status<th>Action</thead><tbody id="rows"></tbody></table></div>
+</main></div>
+<script>
+const $ = i => document.getElementById(i), id = new URLSearchParams(location.search).get('pay');
+let shown = [];
+const rs = p => '₹' + (p / 100).toFixed(2);
+async function post(url, data) {
+  const r = await fetch(url, {method:'POST', headers:{'X-PayNila':'1'}, body:new URLSearchParams(data)});
+  if (!r.ok) alert((await r.json()).error);
+  load();
+}
+function create(){ post('/api/create', {amount:$('amount').value, note:$('note').value}); }
+function pay(result){ post('/api/pay', {id, result, method:$('method').value}); }
+function el(tag, text){ const e = document.createElement(tag); e.textContent = text ?? ''; return e; }
+async function load() {
+  const list = await (await fetch('/api/payments' + (id ? '?id=' + encodeURIComponent(id) : ''))).json();
+  if (id) {
+    const p = list.find(x => x.id === id);
+    $('pay').hidden = false; $('dash').hidden = true;
+    $('title').textContent = p ? `${p.note}: ${rs(p.paise)} (${p.status})` : 'Link not found';
+    document.querySelectorAll('#pay button').forEach(b => b.disabled = !p || p.status !== 'CREATED');
+    return;
+  }
+  const paid = list.filter(p => p.status === 'PAID' || p.status === 'REFUNDED').length;
+  const failed = list.filter(p => p.status === 'FAILED').length;
+  $('nPaid').textContent = paid; $('nFail').textContent = failed;
+  $('rate').textContent = paid + failed ? Math.round(paid * 100 / (paid + failed)) + '%' : '-';
+  $('total').textContent = rs(list.filter(p => p.status === 'PAID').reduce((s,p) => s + p.paise, 0));
+  const q = $('q').value.toLowerCase(), st = $('st').value;
+  shown = list.reverse().filter(p => (p.note + ' ' + p.id).toLowerCase().includes(q) && (!st || p.status === st));
+  $('rows').replaceChildren(...shown.map(p => {
+    const tr = el('tr'), act = el('td');
+    const status = el('td', p.status); status.className = p.status;
+    tr.append(el('td', new Date(p.created).toLocaleString('en-IN')), el('td', p.id), el('td', p.note), el('td', rs(p.paise)), el('td', p.method), status, act);
+    if (p.status === 'CREATED') { const a = el('a', 'Open checkout'); a.href = '?pay=' + p.id; a.target = '_blank'; const c = el('button', 'Copy link'); c.onclick = () => navigator.clipboard.writeText(location.origin + '/?pay=' + p.id); act.append(a, c); }
+    if (p.status === 'PAID') { const b = el('button', 'Refund'); b.onclick = () => post('/api/refund', {id:p.id}); act.append(b); }
+    return tr;
+  }));
+}
+function csv() {
+  const cell = v => '"' + String(v).replace(/^[=+\-@]/, "'$&").replaceAll('"', '""') + '"';
+  const lines = [['Date','ID','Note','Amount','Method','Status'], ...shown.map(p =>
+    [new Date(p.created).toISOString(), p.id, p.note, (p.paise / 100).toFixed(2), p.method, p.status])];
+  const a = el('a'); a.download = 'transactions.csv';
+  a.href = URL.createObjectURL(new Blob([lines.map(l => l.map(cell).join(',')).join('\n')], {type:'text/csv'}));
+  a.click();
+}
+load(); setInterval(load, 3000);
+</script></body></html> 
